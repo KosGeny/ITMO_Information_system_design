@@ -1,0 +1,1 @@
+"""LegalAssist AI Backend Application."""

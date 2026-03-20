@@ -1,0 +1,116 @@
+services:
+  postgres:
+    image: postgres:15
+    container_name: legalassist_postgres
+    environment:
+      POSTGRES_USER: legalassist
+      POSTGRES_PASSWORD: legalassist_secret
+      POSTGRES_DB: legalassist
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - legalassist_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U legalassist -d legalassist"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7
+    container_name: legalassist_redis
+    networks:
+      - legalassist_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: legalassist_ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    networks:
+      - legalassist_network
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    profiles:
+      - gpu
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: legalassist_backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://legalassist:legalassist_secret@postgres:5432/legalassist
+      REDIS_URL: redis://redis:6379/0
+      OLLAMA_URL: http://ollama:11434
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production}
+      ENVIRONMENT: development
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    networks:
+      - legalassist_network
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: legalassist_worker
+    command: python -m app.worker --logging-level INFO
+    environment:
+      DATABASE_URL: postgresql://legalassist:legalassist_secret@postgres:5432/legalassist
+      REDIS_URL: redis://redis:6379/0
+      OLLAMA_URL: http://ollama:11434
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production}
+      ENVIRONMENT: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    networks:
+      - legalassist_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: legalassist_frontend
+    ports:
+      - "3000:3000"
+    environment:
+      REACT_APP_API_URL: http://localhost:8000
+    depends_on:
+      - backend
+    networks:
+      - legalassist_network
+
+networks:
+  legalassist_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  ollama_models:
